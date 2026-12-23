@@ -1,0 +1,8 @@
+.deps/
+__pycache__/
+.env
+*.sqlite3
+
+.venv/
+.env.*
+*.log

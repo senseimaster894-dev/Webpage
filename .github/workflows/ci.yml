@@ -1,0 +1,30 @@
+name: Haven CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci_only
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python app.py --test
+      - name: Check PostgreSQL migrations and HTTPS form
+        env:
+          DATABASE_URL: postgresql://postgres:ci_only@localhost:5432/postgres
+          RENDER_EXTERNAL_HOSTNAME: demo.example.com
+          DJANGO_SECRET_KEY: temporary-ci-only
+        run: |
+          python app.py --migrate
+          python -c "import app, wsgi; from django.test import Client; assert Client().get('/', secure=True, HTTP_HOST='demo.example.com').status_code == 200"

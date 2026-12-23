@@ -1,0 +1,53 @@
+﻿<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Haven | {% if member %}Welcome{% elif register %}Register{% else %}Sign in{% endif %}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff3ef;color:#153739;font:16px "Segoe UI",sans-serif;display:grid;min-height:100svh;place-items:center;padding:4vw}
+main{width:min(1050px,100%);display:grid;grid-template-columns:46% 54%;background:white;border-radius:26px;overflow:hidden;box-shadow:0 22px 70px #16393814}
+aside{position:relative;min-height:620px;background:#ace0d6;overflow:hidden}
+svg{position:absolute;width:100%;height:100%}strong{position:absolute;top:36px;left:38px;font-size:26px;letter-spacing:-1px}strong:before{content:"◒";margin-right:9px}
+section{width:min(380px,82%);margin:auto;padding:54px 0}
+h1{font:normal 44px/1.1 Georgia;letter-spacing:-1.7px;margin:0;overflow-wrap:anywhere}
+p{color:#637576;margin:13px 0 30px;line-height:1.5}
+label{display:block;font-size:14px;font-weight:600;margin:17px 0 7px}
+input,button{font:inherit;width:100%;padding:14px;border-radius:10px;border:1px solid #ccd7d5;color:inherit}input:focus{outline:2px solid #148276}
+button{background:#10675e;color:white;border:none;font-weight:600;margin-top:26px;cursor:pointer}button:hover{background:#094a44}
+footer{text-align:center;margin-top:24px;font-size:14px;color:#637576}a{color:#06695e;font-weight:600;text-underline-offset:3px}
+.errorlist{font-size:14px;color:#ab3829;list-style:none;padding:0;margin:6px 0}
+@media(max-width:740px){main{display:block}aside{min-height:145px}svg{height:340px;top:-76px}strong{top:14px;left:20px;font-size:21px}section{padding:32px 0}h1{font-size:36px}}
+</style>
+<main><aside>
+<svg viewBox="0 0 480 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#90d7cf"/><stop offset="1" stop-color="#ffdfa7"/></linearGradient>
+<linearGradient id="sea" x2="0" y2="1"><stop stop-color="#78cbc0"/><stop offset="1" stop-color="#095060"/></linearGradient>
+</defs>
+<path fill="url(#sky)" d="M0 0H480V415H0Z"/>
+<circle cx="307" cy="305" r="84" fill="#fff4c8"/>
+<path fill="#81b8aa" d="M0 300Q63 264 148 338T340 355L480 275V420H0"/>
+<path fill="#418e87" d="M0 254Q75 267 126 331T264 405H0M480 303Q392 321 332 407H480"/>
+<path fill="#206366" d="M0 322Q70 330 156 412H0M480 357L369 412H480"/>
+<path fill="url(#sea)" d="M0 406H480V720H0Z"/>
+<path stroke="#fff2be" opacity=".8" stroke-width="4" d="M252 412h102m-86 10h64m-50 12h65m-85 13h53m-29 17h40m-24 18h26m-47 19h38"/>
+<path fill="none" stroke="#173f41" stroke-width="3" d="M142 200q14-3 22 10q5-15 20-16m8-32q10-2 16 7q4-10 15-11m-22 73q9-1 14 6q3-9 13-11"/>
+<path fill="#fff6da" d="M208 416L159 507H208ZM214 438V507H247Z"/>
+<path fill="#103b43" d="M151 512H253L238 525H168Z"/>
+<path fill="#fff" opacity=".42" d="M131 531h119l-55 3zm34 10h62l-22 3z"/>
+<path fill="#11505a" d="M480 526Q420 546 360 610T127 720H480"/>
+<path fill="#0b3944" d="M0 504Q96 526 155 601T423 720H0"/>
+</svg><strong>Haven</strong></aside>
+<section>
+<p>Haven demo · Use fictional details and a unique test password.</p>
+{% if member %}
+<h1>Welcome {{ member.first_name }}</h1><p>You’re signed in to Haven.</p>
+<form method="post" action="/logout/">{% csrf_token %}<button>Sign out</button></form>
+{% else %}
+<h1>{% if register %}Create account{% else %}Welcome back{% endif %}</h1>
+<p>{% if register %}Enter your details to join Haven.{% else %}Sign in to your Haven account.{% endif %}</p>
+<form method="post">{% csrf_token %}
+{% if form.non_field_errors %}<p class="errorlist">Check your email and password and try again.</p>{% endif %}
+{% for field in form %}{{ field.label_tag }}{{ field }}{{ field.errors }}{% endfor %}
+<button>{% if register %}Create account{% else %}Sign in{% endif %} &nbsp; →</button></form>
+<footer>{% if register %}Already have an account? <a href="/">Sign in</a>{% else %}New to Haven? <a href="/register/">Create an account</a>{% endif %}</footer>
+{% endif %}
+</section></main></html>
