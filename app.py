@@ -1,148 +1,141 @@
-from pathlib import Path
 import os
-import secrets
-import sys
-from getpass import getpass
 
-ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / ".deps"))
-import django
-from django.conf import settings
+import click
+from dotenv import load_dotenv
+from flask import Flask, redirect, render_template, session, url_for
+from flask_login import LoginManager, current_user, login_user, logout_user
+from flask_migrate import Migrate
+from flask_wtf import CSRFProtect
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.pool import NullPool
+from werkzeug.middleware.proxy_fix import ProxyFix
 
+from forms import Login, Registration
+from models import User, db
 
-HOST = os.environ.get("RENDER_EXTERNAL_HOSTNAME")
-if os.environ.get("RENDER") and not HOST:
-    raise RuntimeError("Missing Render hostname")
+load_dotenv()
+app = Flask(__name__)
+production = bool(os.getenv("VERCEL")) or os.getenv("HAVEN_ENV") == "production"
+uri = os.getenv("DATABASE_URL", "")
+if uri.startswith(("postgresql://", "postgres://")):
+    uri = "postgresql+psycopg://" + uri.split("://", 1)[1]
+if not uri.startswith(("postgresql+psycopg://", "sqlite:///:memory:")) or not os.getenv("SECRET_KEY"):
+    raise RuntimeError("Set DATABASE_URL and SECRET_KEY. See README.md.")
+options = {"hide_parameters": True}
+if uri.startswith("postgresql"):
+    options.update(poolclass=NullPool, connect_args={"prepare_threshold": None, "connect_timeout": 10})
+elif production or uri != "sqlite:///:memory:":
+    raise RuntimeError("Production requires PostgreSQL.")
 
-def database():
-    if sys.argv[1:] == ["--test"]:
-        return dict(ENGINE="django.db.backends.sqlite3", NAME=":memory:")
-    if HOST:
-        import dj_database_url
-        return dj_database_url.parse(os.environ["DATABASE_URL"])
-    import psycopg
-    from psycopg import sql
-    options = dict(host=os.getenv("PGHOST", "localhost"), port=os.getenv("PGPORT", "5432"),
-                   user=os.getenv("PGUSER", "postgres"), password=os.getenv("PGPASSWORD"))
-    if not options["password"]:
-        options["password"] = getpass(f"PostgreSQL password for {options['user']}: ")
-    name = os.getenv("PGDATABASE") or "haven_accounts"
-    try:
-        with psycopg.connect(dbname=name, **options):
-            pass
-    except psycopg.OperationalError as exc:
-        if name != "haven_accounts" or "does not exist" not in str(exc):
-            raise
-        with psycopg.connect(dbname="postgres", autocommit=True, **options) as conn:
-            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-    return dict(ENGINE="django.db.backends.postgresql", NAME=name,
-                **{key.upper(): value for key, value in options.items()})
-
-
-settings.configure(
-    SESSION_COOKIE_SECURE=bool(HOST), CSRF_COOKIE_SECURE=bool(HOST),
-    SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https") if HOST else None,
-    SECURE_SSL_REDIRECT=bool(HOST),
-    SECRET_KEY=os.environ["DJANGO_SECRET_KEY"] if HOST else secrets.token_urlsafe(64), ROOT_URLCONF=__name__,
-    ALLOWED_HOSTS=[HOST] if HOST else ["localhost", "127.0.0.1", "testserver"],
-    DATABASES={"default": database()},
-    INSTALLED_APPS=["django.contrib." + app for app in ("contenttypes", "auth", "sessions")],
-    MIDDLEWARE=["django.middleware." + item for item in ("security.SecurityMiddleware",
-        "clickjacking.XFrameOptionsMiddleware")] + ["django.contrib.sessions.middleware.SessionMiddleware",
-        "django.middleware.csrf.CsrfViewMiddleware", "django.contrib.auth.middleware.AuthenticationMiddleware"],
-    TEMPLATES=[dict(BACKEND="django.template.backends.django.DjangoTemplates", DIRS=[ROOT])],
-    AUTH_PASSWORD_VALIDATORS=[dict(NAME="django.contrib.auth.password_validation." + check)
-        for check in ("MinimumLengthValidator", "CommonPasswordValidator", "NumericPasswordValidator")],
+app.config.update(
+    SECRET_KEY=os.environ["SECRET_KEY"],
+    SQLALCHEMY_DATABASE_URI=uri,
+    SQLALCHEMY_ENGINE_OPTIONS=options,
+    DEBUG=not production and os.getenv("FLASK_DEBUG") == "1",
+    SESSION_COOKIE_SECURE=production,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=14 * 86400,
+    SESSION_REFRESH_EACH_REQUEST=False,
 )
-django.setup()
+if os.getenv("VERCEL"):
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1)
 
-from django import forms
-from django.contrib.auth import login, logout
-from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
-from django.contrib.auth.models import User
-from django.core.management import call_command
-from django.db import IntegrityError, transaction
-from django.shortcuts import redirect, render
-from django.urls import path
-from django.views.decorators.http import require_POST
-from django.views.decorators.cache import never_cache
+db.init_app(app)
+Migrate(app, db)
+CSRFProtect(app)
+login = LoginManager(app)
 
 
-class Registration(UserCreationForm):
-    first_name = forms.CharField(label="First name", max_length=150)
-    username = forms.EmailField(label="Email", max_length=150)
-
-    class Meta:
-        model = User
-        fields = ["first_name", "username"]
-
-    def clean_username(self):
-        email = self.cleaned_data["username"].lower()
-        if User.objects.filter(username=email).exists():
-            raise forms.ValidationError("This email is registered. Please sign in.")
-        return email
+@login.user_loader
+def load_user(user_id):
+    return db.session.get(User, int(user_id))
 
 
-@never_cache
-def account(request, register=False):
-    if request.user.is_authenticated:
-        return render(request, "page.html", {"member": request.user})
-    data = request.POST.copy() if request.method == "POST" else None
-    if data is not None:
-        data["username"] = data.get("username", "").strip().lower()
-    form = Registration(data) if register else AuthenticationForm(request, data=data)
-    if form.is_valid():
+@app.after_request
+def protect(response):
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.errorhandler(SQLAlchemyError)
+def unavailable(error):
+    db.session.rollback()
+    app.logger.error("Haven database operation failed (%s)", type(error).__name__)
+    return "Account service unavailable. Please try again later.", 503
+
+
+@app.route("/", methods=["GET", "POST"], defaults={"register": False})
+@app.route("/register/", methods=["GET", "POST"], defaults={"register": True})
+def account(register):
+    if current_user.is_authenticated:
+        return render_template("page.html", member=current_user)
+    form = Registration() if register else Login()
+    invalid_login = False
+    if form.validate_on_submit():
+        email = form.username.data
+        user = db.session.scalar(db.select(User).filter_by(email=email))
         if register:
-            try:
-                with transaction.atomic():
-                    user = form.save(commit=False)
-                    user.email = user.username
-                    user.save()
-            except IntegrityError:
-                form.add_error("username", "This email is registered. Please sign in.")
-            else:
-                login(request, user)
-                return redirect("/")
+            if user is None:
+                user = User(first_name=form.first_name.data, email=email)
+                user.set_password(form.password1.data)
+                db.session.add(user)
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    if not db.session.scalar(db.select(User.id).filter_by(email=email)):
+                        raise
+                else:
+                    return signed_in(user)
+            form.username.errors.append("This email is registered. Please sign in.")
+        elif user and user.verify(form.password.data):
+            db.session.commit()
+            return signed_in(user)
         else:
-            login(request, form.get_user())
-            return redirect("/")
-    form.fields["username"].label = "Email"
-    form.fields["username"].widget = forms.EmailInput(attrs={"autocomplete": "email"})
-    for key, field in form.fields.items():
-        field.widget.attrs["placeholder"] = dict(first_name="Your first name", username="you@example.com",
-            password="Your password", password1="At least 8 characters", password2="Repeat your password")[key]
-    return render(request, "page.html", {"form": form, "register": register})
+            invalid_login = True
+    return render_template("page.html", form=form, register=register, invalid_login=invalid_login)
 
 
-@require_POST
-def signout(request):
-    logout(request)
+def signed_in(user):
+    session.clear()
+    session.permanent = True
+    login_user(user)
+    return redirect(url_for("account", register=False))
+
+
+@app.post("/logout/")
+def signout():
+    logout_user()
+    session.clear()
     return redirect("/")
 
 
-urlpatterns = [path("", account), path("register/", account, {"register": True}), path("logout/", signout)]
+@app.cli.command("check-db")
+def check_db():
+    try:
+        db.session.execute(db.select(User.id).limit(1))
+    except SQLAlchemyError:
+        raise click.ClickException("Check database connectivity and schema revision.") from None
+    click.echo("Haven user table is readable.")
+
+
+@app.cli.command("import-users")
+@click.option("--apply", is_flag=True, help="Commit the import after checking every account.")
+def import_users(apply):
+    from legacy import copy_users
+    try:
+        copy_users(apply)
+    except SQLAlchemyError:
+        db.session.rollback()
+        raise click.ClickException("Import failed. Check tables and permissions.") from None
+
 
 if __name__ == "__main__":
-    call_command("migrate", interactive=False, verbosity=0)
-    if sys.argv[1:] == ["--migrate"]:
-        print("Migrations complete")
-    elif sys.argv[1:] == ["--test"]:
-        from django.test import Client
-        client = Client(enforce_csrf_checks=True)
-        def post(url, **fields):
-            return client.post(url, dict(fields, csrfmiddlewaretoken=client.cookies["csrftoken"].value), follow=True)
-        assert client.get("/register/").status_code == 200
-        email, password = "Sangram@example.com", secrets.token_urlsafe(16)
-        fields = dict(first_name="Sangram", username=email, password1=password, password2=password)
-        assert b"Welcome Sangram" in post("/register/", **fields).content
-        assert b"Sign in" in post("/logout/").content
-        assert b"registered" in post("/register/", **fields).content
-        assert b"Welcome Sangram" not in post("/", username=email, password="wrong").content
-        assert b"Welcome Sangram" in post("/", username=email.lower(), password=password).content
-        print("Account tests passed")
-    else:
-        import webbrowser
-        from threading import Timer
-        print("Open http://127.0.0.1:8000")
-        Timer(2, webbrowser.open, args=("http://127.0.0.1:8000",)).start()
-        call_command("runserver", "127.0.0.1:8000", use_reloader=False)
+    import webbrowser
+    from threading import Timer
+
+    Timer(2, webbrowser.open, args=("http://127.0.0.1:8000",)).start()
+    app.run(host="127.0.0.1", port=8000, use_reloader=False)

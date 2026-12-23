@@ -40,13 +40,16 @@ footer{text-align:center;margin-top:24px;font-size:14px;color:#637576}a{color:#0
 <p>Haven demo · Use fictional details and a unique test password.</p>
 {% if member %}
 <h1>Welcome {{ member.first_name }}</h1><p>You’re signed in to Haven.</p>
-<form method="post" action="/logout/">{% csrf_token %}<button>Sign out</button></form>
+<form method="post" action="{{ url_for('signout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>Sign out</button></form>
 {% else %}
 <h1>{% if register %}Create account{% else %}Welcome back{% endif %}</h1>
 <p>{% if register %}Enter your details to join Haven.{% else %}Sign in to your Haven account.{% endif %}</p>
-<form method="post">{% csrf_token %}
-{% if form.non_field_errors %}<p class="errorlist">Check your email and password and try again.</p>{% endif %}
-{% for field in form %}{{ field.label_tag }}{{ field }}{{ field.errors }}{% endfor %}
+<form method="post" action="{{ request.path }}">{{ form.hidden_tag() }}
+{% if invalid_login %}<p class="errorlist">Check your email and password and try again.</p>{% endif %}
+{% for field in form if field.name != "csrf_token" %}
+{{ field.label }}{{ field }}
+{% if field.errors %}<ul class="errorlist">{% for error in field.errors %}<li>{{ error }}</li>{% endfor %}</ul>{% endif %}
+{% endfor %}
 <button>{% if register %}Create account{% else %}Sign in{% endif %} &nbsp; →</button></form>
 <footer>{% if register %}Already have an account? <a href="/">Sign in</a>{% else %}New to Haven? <a href="/register/">Create an account</a>{% endif %}</footer>
 {% endif %}
